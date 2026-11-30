@@ -1,0 +1,87 @@
+name: Build Reloc v1.0.7
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/build-reloc.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Download the exact upstream v1.0.7 source
+        uses: actions/checkout@v4
+        with:
+          repository: Reukix/Reloc
+          ref: 31d43fbf108f0202c2188f699c5fa0e3b0a8bd67
+          path: source
+          persist-credentials: false
+
+      - name: Compile for a physical iPhone without signing
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          xcodebuild -version
+          xcodebuild build \
+            -project Reloc.xcodeproj \
+            -scheme Reloc \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY='' \
+            2>&1 | tee build/build.log
+
+      - name: Verify and package the unsigned IPA
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=build/DerivedData/Build/Products/Release-iphoneos/Reloc.app
+          test -d "$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = '1.0.7'
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = 'dev.reloc.ios'
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")
+          xcrun lipo -verify_arch arm64 "$app/$executable"
+          mkdir -p build/Payload
+          ditto "$app" build/Payload/Reloc.app
+          cd build
+          /usr/bin/zip -qry Reloc-v1.0.7-unsigned.ipa Payload
+          /usr/bin/shasum -a 256 Reloc-v1.0.7-unsigned.ipa > SHA256SUMS.txt
+          printf '%s\n' \
+            'Upstream: https://github.com/Reukix/Reloc' \
+            'Tag: v1.0.7' \
+            'Commit: 31d43fbf108f0202c2188f699c5fa0e3b0a8bd67' \
+            'Unsigned IPA. Sign with your own Apple account before installation.' \
+            'No MFi credentials are included. Location injection requires valid MFi credentials.' \
+            > BUILD-INFO.txt
+
+      - name: Upload the IPA and its checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: Reloc-v1.0.7-unsigned
+          path: |
+            source/build/Reloc-v1.0.7-unsigned.ipa
+            source/build/SHA256SUMS.txt
+            source/build/BUILD-INFO.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Preserve the actual compiler log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Reloc-v1.0.7-build-log
+          path: source/build/build.log
+          if-no-files-found: ignore
+          retention-days: 7
+
